@@ -1,0 +1,10 @@
+customer_id,first_name,last_name,email_address,phone_number,registration_date,status
+1001,Ava,Rahman,ava@example.com,555-0101,2024-01-15,Active
+1002,Noah,Khan,noah@example.com,555-0102,2024-02-02,Active
+1003,Mia,Chowdhury,mia.old@example.com,555-0103,2023-11-20,Active
+1004,Leo,Ahmed,leo@example.com,555-0104,2024-03-01,Pending
+1005,Nina,Das,nina@example.com,,2024-04-12,Active
+1006,Omar,Ali,omar@example.com,555-0106,2024-05-01,Active
+1007,Duplicate,Key,dup1@example.com,555-0107,2024-06-01,Active
+1007,Duplicate,Key,dup2@example.com,555-0199,2024-06-02,Inactive
+1008,Priya,Sen,priya@example.com,555-0108,2024-07-08,Active

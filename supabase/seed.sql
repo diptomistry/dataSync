@@ -1,0 +1,4 @@
+-- DataSync seed
+-- Profiles are created by the auth trigger.
+-- Authorize the first administrators with INITIAL_ADMIN_EMAILS.
+-- Invite everyone else from User Management after signing in.

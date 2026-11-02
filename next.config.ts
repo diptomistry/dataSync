@@ -1,9 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  // Authenticated pages depend on request cookies and must not be cached as static shells.
+  cacheComponents: false,
+  serverExternalPackages: ["exceljs"],
   turbopack: {
     rules: {
       "*.css": {
