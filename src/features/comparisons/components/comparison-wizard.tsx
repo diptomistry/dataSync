@@ -2,7 +2,8 @@
 
 import { Loader2 } from "lucide-react";
 import { useMemo, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { FileDropzone } from "@/components/common/file-dropzone";
 import { FormField, MultiSelect } from "@/components/common/forms";
@@ -18,8 +19,10 @@ import { analyzeKeyDuplicates, compareDatasets } from "@/lib/comparison/engine";
 import { requestJson, uploadToSignedUrl } from "@/lib/client/http";
 import { assertSupportedUpload } from "@/lib/excel/parse";
 import { parseSpreadsheet } from "@/lib/excel/parse";
+import { applySavedMapping } from "@/lib/mapping/apply-saved";
 import { importMappingsFromRows } from "@/lib/mapping/import";
 import { mappingsFromSuggestions } from "@/lib/mapping/merge";
+import { createClient } from "@/lib/supabase/client";
 import {
   defaultNormalization,
   isConfirmedMapping,
@@ -28,6 +31,7 @@ import {
   type NormalizationConfig,
   type ParsedSheet,
 } from "@/types/domain";
+import type { MappingConfigRow } from "@/types/database";
 
 type Step = "upload" | "mapping";
 type BusyPhase = "prepare" | "compare" | null;
@@ -55,6 +59,9 @@ interface SideState {
 
 export function ComparisonWizard() {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
+  const requestedMappingId = searchParams.get("mapping");
   const [step, setStep] = useState<Step>("upload");
   const [name, setName] = useState("Customer reconciliation");
   const [comparisonId, setComparisonId] = useState<string | null>(null);
@@ -74,7 +81,30 @@ export function ComparisonWizard() {
   const [processStepId, setProcessStepId] = useState("create");
   const [progress, setProgress] = useState(0);
   const [issues, setIssues] = useState<string[]>([]);
+  const [selectedMappingId, setSelectedMappingId] = useState<string | null>(requestedMappingId);
+  const [selectedMappingName, setSelectedMappingName] = useState<string | null>(null);
   const busy = busyPhase != null;
+
+  const savedMappingsQuery = useQuery({
+    queryKey: ["mappings"],
+    enabled: step === "mapping",
+    queryFn: async () => {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from("mapping_configs")
+        .select("*")
+        .order("updated_at", { ascending: false });
+      if (error) throw new Error(error.message);
+      return data as MappingConfigRow[];
+    },
+  });
+
+  const usableSavedMappings = useMemo(() => {
+    return (savedMappingsQuery.data ?? []).filter((mapping) => {
+      const entries = Array.isArray(mapping.mappings) ? mapping.mappings : [];
+      return entries.length > 0;
+    });
+  }, [savedMappingsQuery.data]);
 
   const legacySheet = legacy?.sheets.find((sheet) => sheet.name === legacy.sheetName) ?? null;
   const targetSheet = target?.sheets.find((sheet) => sheet.name === target.sheetName) ?? null;
@@ -128,6 +158,13 @@ export function ComparisonWizard() {
       const sourceHeaders = legacyParsed.sheets[0]?.headers ?? [];
       const targetHeaders = targetParsed.sheets[0]?.headers ?? [];
       let nextMappings: ColumnMapping[] = [];
+      let nextKeys = sourceHeaders[0] ? [sourceHeaders[0]] : [];
+      let nextStrategy: DuplicateStrategy = "block";
+      let nextNormalization = defaultNormalization;
+      let nextSelectedId: string | null = null;
+      let nextSelectedName: string | null = null;
+      let nextWarning: string | null = null;
+      let nextIssues: string[] = [];
       setProcessStepId("mapping");
       setProgress(0.75);
       if (mappingFile) {
@@ -138,14 +175,48 @@ export function ComparisonWizard() {
           sourceHeaders,
           targetHeaders,
         );
-        if (imported.errors.length) setIssues(imported.errors);
+        nextIssues = imported.errors;
         nextMappings = imported.mappings;
         await storeSide(created.id, mappingFile, "mapping", (value) => {
           setProgress(0.75 + value * 0.1);
         });
       }
+
+      if (requestedMappingId) {
+        setProgress(0.9);
+        const supabase = createClient();
+        const { data: saved, error: savedError } = await supabase
+          .from("mapping_configs")
+          .select("*")
+          .eq("id", requestedMappingId)
+          .maybeSingle();
+        if (savedError) throw new Error(savedError.message);
+        if (saved) {
+          const applied = applySavedMapping(sourceHeaders, targetHeaders, {
+            id: saved.id,
+            name: saved.name,
+            mappings: saved.mappings,
+            primaryKeyConfig: saved.primary_key_config,
+            normalizationConfig: saved.normalization_config,
+          });
+          nextMappings = applied.mappings;
+          nextKeys = applied.keyColumns;
+          nextStrategy = applied.duplicateStrategy;
+          nextNormalization = applied.normalization;
+          nextSelectedId = applied.mappingConfigId;
+          nextSelectedName = saved.name;
+          nextIssues = applied.warnings;
+          nextWarning =
+            applied.warnings.length > 0
+              ? `Applied "${saved.name}" with ${applied.warnings.length} adjustment(s). Review ignored or missing columns before comparing.`
+              : `Applied saved mapping "${saved.name}".`;
+        } else {
+          nextWarning = "The selected saved mapping was not found. Suggestions were generated instead.";
+        }
+      }
+
       if (nextMappings.length === 0) {
-        setProgress(0.88);
+        setProgress(0.92);
         const suggestion = await requestJson<{
           suggestions: Array<{ source: string; target: string; confidence: number; reason: string; origin: "rule" | "openai" }>;
           warning?: string;
@@ -154,11 +225,17 @@ export function ComparisonWizard() {
           body: JSON.stringify({ sourceHeaders, targetHeaders }),
         });
         nextMappings = mappingsFromSuggestions(suggestion.suggestions);
-        setWarning(suggestion.warning ?? null);
+        nextWarning = nextWarning ?? suggestion.warning ?? null;
       }
       setProgress(1);
       setMappings(nextMappings);
-      setKeyColumns(sourceHeaders[0] ? [sourceHeaders[0]] : []);
+      setKeyColumns(nextKeys);
+      setStrategy(nextStrategy);
+      setNormalization(nextNormalization);
+      setSelectedMappingId(nextSelectedId);
+      setSelectedMappingName(nextSelectedName);
+      setIssues(nextIssues);
+      setWarning(nextWarning);
       setStep("mapping");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Upload failed.");
@@ -223,8 +300,12 @@ export function ComparisonWizard() {
         body: JSON.stringify({
           legacySheetName: legacySheet.name,
           targetSheetName: targetSheet.name,
-          mappingConfigId: null,
-          mappingSnapshot: { mappings },
+          mappingConfigId: selectedMappingId,
+          mappingSnapshot: {
+            mappings,
+            mappingConfigId: selectedMappingId,
+            mappingName: selectedMappingName,
+          },
           primaryKeyConfig: {
             sourceColumns: keyColumns,
             duplicateStrategy: strategy,
@@ -252,7 +333,7 @@ export function ComparisonWizard() {
     const mappingName = window.prompt("Mapping name");
     if (!mappingName) return;
     try {
-      await requestJson("/api/mappings", {
+      const created = await requestJson<{ id: string }>("/api/mappings", {
         method: "POST",
         body: JSON.stringify({
           name: mappingName,
@@ -264,10 +345,47 @@ export function ComparisonWizard() {
           normalizationConfig: normalization,
         }),
       });
-      toast.success("Mapping saved to your library.");
+      setSelectedMappingId(created.id);
+      setSelectedMappingName(mappingName);
+      await queryClient.invalidateQueries({ queryKey: ["mappings"] });
+      toast.success("Mapping saved. You can reuse it on future comparisons.");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Could not save mapping.");
     }
+  }
+
+  function applyLibraryMapping(mappingId: string) {
+    if (!legacySheet || !targetSheet) return;
+    if (mappingId === "__none") {
+      setSelectedMappingId(null);
+      setSelectedMappingName(null);
+      return;
+    }
+    const saved = usableSavedMappings.find((mapping) => mapping.id === mappingId);
+    if (!saved) {
+      toast.error("That saved mapping is no longer available.");
+      return;
+    }
+    const applied = applySavedMapping(legacySheet.headers, targetSheet.headers, {
+      id: saved.id,
+      name: saved.name,
+      mappings: saved.mappings,
+      primaryKeyConfig: saved.primary_key_config,
+      normalizationConfig: saved.normalization_config,
+    });
+    setMappings(applied.mappings);
+    setKeyColumns(applied.keyColumns);
+    setStrategy(applied.duplicateStrategy);
+    setNormalization(applied.normalization);
+    setSelectedMappingId(applied.mappingConfigId);
+    setSelectedMappingName(saved.name);
+    setIssues(applied.warnings);
+    setWarning(
+      applied.warnings.length > 0
+        ? `Applied "${saved.name}" with ${applied.warnings.length} adjustment(s). Review ignored or missing columns before comparing.`
+        : `Applied saved mapping "${saved.name}".`,
+    );
+    toast.success(`Loaded mapping "${saved.name}".`);
   }
 
   return (
@@ -316,6 +434,11 @@ export function ComparisonWizard() {
       ) : null}
       {step === "upload" ? (
         <div className={`space-y-4 ${busy ? "pointer-events-none opacity-60" : ""}`}>
+          {requestedMappingId ? (
+            <p className="rounded-lg border border-primary/30 bg-accent px-3 py-2 text-sm text-accent-foreground">
+              A saved mapping is selected. Upload both files and continue. The mapping will load on the next step.
+            </p>
+          ) : null}
           <FormField label="Comparison name" htmlFor="comparison-name">
             <Input id="comparison-name" value={name} onChange={(event) => setName(event.target.value)} disabled={busy} />
           </FormField>
@@ -337,6 +460,35 @@ export function ComparisonWizard() {
             <SheetPanel title="Target" side={target} onSheet={(sheetName) => target && setTarget({ ...target, sheetName })} />
           </div>
           <SectionHeader title="Column mapping" description="Suggestions stay unconfirmed until you accept them. Low-confidence matches are never applied automatically." />
+          <div className="rounded-xl border border-border bg-card p-4">
+            <FormField label="Use a saved mapping" htmlFor="saved-mapping">
+              <Select
+                value={selectedMappingId ?? "__none"}
+                onValueChange={applyLibraryMapping}
+                disabled={savedMappingsQuery.isLoading}
+              >
+                <SelectTrigger id="saved-mapping">
+                  <SelectValue placeholder={savedMappingsQuery.isLoading ? "Loading mappings…" : "Choose a saved mapping"} />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__none">Do not use a saved mapping</SelectItem>
+                  {usableSavedMappings.map((mapping) => (
+                    <SelectItem key={mapping.id} value={mapping.id}>
+                      {mapping.name}
+                      {mapping.is_shared ? " · Shared" : " · Personal"}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </FormField>
+            <p className="mt-2 text-xs text-muted-foreground">
+              {usableSavedMappings.length === 0
+                ? "Save a mapping below after confirming columns. It will appear here for the next comparison."
+                : selectedMappingName
+                  ? `Currently using "${selectedMappingName}". You can still edit individual columns after loading it.`
+                  : "Loading a saved mapping fills column pairs, primary key, and normalization options."}
+            </p>
+          </div>
           <div className="overflow-x-auto rounded-xl border border-border">
             <table className="w-full min-w-[48rem] text-sm">
               <thead className="bg-muted text-left">

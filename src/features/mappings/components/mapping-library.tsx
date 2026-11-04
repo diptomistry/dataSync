@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
 import { toast } from "sonner";
@@ -86,8 +87,14 @@ export function MappingLibrary({ isAdmin, userId }: { isAdmin: boolean; userId: 
       header: "Actions",
       cell: ({ row }) => {
         const canManage = isAdmin || row.original.owner_id === userId;
+        const hasColumns = Array.isArray(row.original.mappings) && row.original.mappings.length > 0;
         return (
           <div className="flex gap-2">
+            {hasColumns ? (
+              <Button size="sm" variant="outline" asChild>
+                <Link href={`/comparisons/new?mapping=${row.original.id}`}>Use in comparison</Link>
+              </Button>
+            ) : null}
             <Button size="sm" variant="outline" onClick={() => duplicate(row.original)}>Duplicate</Button>
             {canManage ? (
               <ConfirmDialog
@@ -107,8 +114,12 @@ export function MappingLibrary({ isAdmin, userId }: { isAdmin: boolean; userId: 
 
   return (
     <div>
-      <PageHeader title="Mapping library" description="Personal mappings belong to you. Shared mappings are available to every active user." actions={<Button onClick={() => setOpen(true)}>New mapping</Button>} />
-      <DataTable columns={columns} data={query.data ?? []} isLoading={query.isLoading} error={query.error instanceof Error ? query.error.message : null} searchPlaceholder="Search mappings" emptyTitle="No mappings saved" />
+      <PageHeader
+        title="Mapping library"
+        description="Save mappings from a comparison, then reuse them on New Comparison with Use a saved mapping. Personal mappings belong to you. Shared mappings are available to every active user."
+        actions={<Button onClick={() => setOpen(true)}>New mapping</Button>}
+      />
+      <DataTable columns={columns} data={query.data ?? []} isLoading={query.isLoading} error={query.error instanceof Error ? query.error.message : null} searchPlaceholder="Search mappings" emptyTitle="No mappings saved" emptyDescription="Confirm columns in a comparison and click Save mapping. That mapping will appear here and in the New Comparison dropdown." />
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader><DialogTitle>New mapping</DialogTitle></DialogHeader>

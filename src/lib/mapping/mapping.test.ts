@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { applySavedMapping } from "@/lib/mapping/apply-saved";
 import { importMappingsFromRows } from "@/lib/mapping/import";
 import { suggestMappingsWithProviders } from "@/lib/mapping/merge";
 import { suggestRuleMappings } from "@/lib/mapping/rule-based";
@@ -48,6 +49,70 @@ describe("rule-based mapping", () => {
         reason: "Headers match after lowercasing.",
       }),
     ]);
+  });
+});
+
+describe("saved mapping application", () => {
+  it("applies matching columns and warns about missing ones", () => {
+    const applied = applySavedMapping(
+      ["customer_id", "first_name", "extra"],
+      ["Client ID", "First Name"],
+      {
+        id: "11111111-1111-1111-1111-111111111111",
+        name: "Customer map",
+        mappings: [
+          {
+            source: "customer_id",
+            target: "Client ID",
+            status: "confirmed",
+            confidence: 1,
+            reason: "saved",
+            origin: "user",
+          },
+          {
+            source: "first_name",
+            target: "Given Name",
+            status: "confirmed",
+            confidence: 1,
+            reason: "saved",
+            origin: "user",
+          },
+          {
+            source: "gone",
+            target: "First Name",
+            status: "confirmed",
+            confidence: 1,
+            reason: "saved",
+            origin: "user",
+          },
+        ],
+        primaryKeyConfig: {
+          sourceColumns: ["customer_id", "missing_key"],
+          duplicateStrategy: "keep_first",
+        },
+        normalizationConfig: { caseInsensitive: true },
+      },
+    );
+
+    expect(applied.mappingConfigId).toBe("11111111-1111-1111-1111-111111111111");
+    expect(applied.keyColumns).toEqual(["customer_id"]);
+    expect(applied.duplicateStrategy).toBe("keep_first");
+    expect(applied.normalization.caseInsensitive).toBe(true);
+    expect(applied.mappings.find((item) => item.source === "customer_id")).toMatchObject({
+      target: "Client ID",
+      status: "confirmed",
+    });
+    expect(applied.mappings.find((item) => item.source === "first_name")).toMatchObject({
+      target: null,
+      status: "ignored",
+    });
+    expect(applied.mappings.find((item) => item.source === "extra")).toMatchObject({
+      target: null,
+      status: "suggested",
+    });
+    expect(applied.warnings.some((warning) => warning.includes("Given Name"))).toBe(true);
+    expect(applied.warnings.some((warning) => warning.includes("gone"))).toBe(true);
+    expect(applied.warnings.some((warning) => warning.includes("missing_key"))).toBe(true);
   });
 });
 
