@@ -254,7 +254,18 @@ export function DataTable<TData extends RowData>({
             {isLoading ? (
               <tr>
                 <td colSpan={table.getVisibleLeafColumns().length} className="px-3 py-10 text-center text-muted-foreground">
-                  <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+                  <div className="mx-auto flex max-w-sm flex-col items-center gap-3">
+                    <Loader2 className="h-5 w-5 animate-spin text-primary" />
+                    <div>
+                      <p className="text-sm font-medium text-foreground">Loading records</p>
+                      <p className="mt-1 text-xs text-muted-foreground">Fetching the next page of comparison results.</p>
+                    </div>
+                    <div className="w-full space-y-2">
+                      <div className="h-2 animate-pulse rounded bg-muted" />
+                      <div className="h-2 w-5/6 animate-pulse rounded bg-muted" />
+                      <div className="h-2 w-4/6 animate-pulse rounded bg-muted" />
+                    </div>
+                  </div>
                 </td>
               </tr>
             ) : error ? (

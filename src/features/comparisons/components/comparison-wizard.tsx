@@ -1,14 +1,15 @@
 "use client";
 
+import { Loader2 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { FileDropzone } from "@/components/common/file-dropzone";
 import { FormField, MultiSelect } from "@/components/common/forms";
 import { PageHeader, SectionHeader, StatCard } from "@/components/common/feedback";
+import { ProcessStatus, type ProcessStep } from "@/components/common/process-status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Progress } from "@/components/ui/simple";
 import { RadioGroup, RadioItem } from "@/components/ui/simple";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
@@ -29,6 +30,21 @@ import {
 } from "@/types/domain";
 
 type Step = "upload" | "mapping";
+type BusyPhase = "prepare" | "compare" | null;
+
+const PREPARE_STEPS: ProcessStep[] = [
+  { id: "create", label: "Create comparison" },
+  { id: "legacy", label: "Upload and parse legacy file" },
+  { id: "target", label: "Upload and parse target file" },
+  { id: "mapping", label: "Prepare column mapping" },
+];
+
+const COMPARE_STEPS: ProcessStep[] = [
+  { id: "reconcile", label: "Reconcile records" },
+  { id: "save", label: "Save comparison results" },
+  { id: "complete", label: "Finalize summary" },
+  { id: "open", label: "Open results page" },
+];
 
 interface SideState {
   file: File;
@@ -54,9 +70,11 @@ export function ComparisonWizard() {
   const [acknowledgeDuplicates, setAcknowledgeDuplicates] = useState(false);
   const [acknowledgeMissingKeys, setAcknowledgeMissingKeys] = useState(false);
   const [warning, setWarning] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busyPhase, setBusyPhase] = useState<BusyPhase>(null);
+  const [processStepId, setProcessStepId] = useState("create");
   const [progress, setProgress] = useState(0);
   const [issues, setIssues] = useState<string[]>([]);
+  const busy = busyPhase != null;
 
   const legacySheet = legacy?.sheets.find((sheet) => sheet.name === legacy.sheetName) ?? null;
   const targetSheet = target?.sheets.find((sheet) => sheet.name === target.sheetName) ?? null;
@@ -80,7 +98,9 @@ export function ComparisonWizard() {
       toast.error("Upload both the legacy and target files.");
       return;
     }
-    setBusy(true);
+    setBusyPhase("prepare");
+    setProcessStepId("create");
+    setProgress(0.05);
     setIssues([]);
     try {
       assertSupportedUpload(legacyFile.name, legacyFile.size, maxUploadBytes());
@@ -93,13 +113,23 @@ export function ComparisonWizard() {
             body: JSON.stringify({ name }),
           });
       setComparisonId(created.id);
-      const legacyParsed = await storeSide(created.id, legacyFile, "legacy", setProgress);
-      const targetParsed = await storeSide(created.id, targetFile, "target", setProgress);
+      setProcessStepId("legacy");
+      setProgress(0.15);
+      const legacyParsed = await storeSide(created.id, legacyFile, "legacy", (value) => {
+        setProgress(0.15 + value * 0.25);
+      });
+      setProcessStepId("target");
+      setProgress(0.45);
+      const targetParsed = await storeSide(created.id, targetFile, "target", (value) => {
+        setProgress(0.45 + value * 0.25);
+      });
       setLegacy(legacyParsed);
       setTarget(targetParsed);
       const sourceHeaders = legacyParsed.sheets[0]?.headers ?? [];
       const targetHeaders = targetParsed.sheets[0]?.headers ?? [];
       let nextMappings: ColumnMapping[] = [];
+      setProcessStepId("mapping");
+      setProgress(0.75);
       if (mappingFile) {
         const importedSheets = await parseSpreadsheet(mappingFile.name, await mappingFile.arrayBuffer());
         const imported = importMappingsFromRows(
@@ -110,9 +140,12 @@ export function ComparisonWizard() {
         );
         if (imported.errors.length) setIssues(imported.errors);
         nextMappings = imported.mappings;
-        await storeSide(created.id, mappingFile, "mapping", setProgress);
+        await storeSide(created.id, mappingFile, "mapping", (value) => {
+          setProgress(0.75 + value * 0.1);
+        });
       }
       if (nextMappings.length === 0) {
+        setProgress(0.88);
         const suggestion = await requestJson<{
           suggestions: Array<{ source: string; target: string; confidence: number; reason: string; origin: "rule" | "openai" }>;
           warning?: string;
@@ -123,14 +156,16 @@ export function ComparisonWizard() {
         nextMappings = mappingsFromSuggestions(suggestion.suggestions);
         setWarning(suggestion.warning ?? null);
       }
+      setProgress(1);
       setMappings(nextMappings);
       setKeyColumns(sourceHeaders[0] ? [sourceHeaders[0]] : []);
       setStep("mapping");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Upload failed.");
     } finally {
-      setBusy(false);
+      setBusyPhase(null);
       setProgress(0);
+      setProcessStepId("create");
     }
   }
 
@@ -140,7 +175,10 @@ export function ComparisonWizard() {
       toast.error(`Each file must contain at most ${maxComparisonRows().toLocaleString()} data rows.`);
       return;
     }
-    setBusy(true);
+    setBusyPhase("compare");
+    setProcessStepId("reconcile");
+    setProgress(0.08);
+    setIssues([]);
     try {
       const result = compareDatasets({
         legacyRows: legacySheet.rows,
@@ -154,8 +192,12 @@ export function ComparisonWizard() {
       });
       if (!result.ok) {
         setIssues(result.issues.flatMap((issue) => [`${issue.side}: ${issue.type} (${issue.count})`, ...issue.examples]));
+        setBusyPhase(null);
+        setProgress(0);
         return;
       }
+      setProcessStepId("save");
+      setProgress(0.2);
       const batchSize = 200;
       for (let index = 0; index < result.records.length; index += batchSize) {
         await requestJson(`/api/comparisons/${comparisonId}/results`, {
@@ -165,7 +207,8 @@ export function ComparisonWizard() {
             records: result.records.slice(index, index + batchSize),
           }),
         });
-        setProgress((index + batchSize) / Math.max(result.records.length, 1));
+        const saved = Math.min(index + batchSize, result.records.length);
+        setProgress(0.2 + (saved / Math.max(result.records.length, 1)) * 0.55);
       }
       if (result.records.length === 0) {
         await requestJson(`/api/comparisons/${comparisonId}/results`, {
@@ -173,6 +216,8 @@ export function ComparisonWizard() {
           body: JSON.stringify({ replace: true, records: [] }),
         });
       }
+      setProcessStepId("complete");
+      setProgress(0.85);
       await requestJson(`/api/comparisons/${comparisonId}/complete`, {
         method: "POST",
         body: JSON.stringify({
@@ -188,12 +233,17 @@ export function ComparisonWizard() {
           summary: result.summary,
         }),
       });
+      setProcessStepId("open");
+      setProgress(0.95);
       toast.success("Comparison completed.");
       router.push(`/comparisons/${comparisonId}`);
+      // Keep the loading panel visible until the results route takes over.
+      return;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Comparison failed.");
-    } finally {
-      setBusy(false);
+      setBusyPhase(null);
+      setProgress(0);
+      setProcessStepId("reconcile");
     }
   }
 
@@ -232,30 +282,55 @@ export function ComparisonWizard() {
         }
       />
       <ol className="mb-6 grid gap-2 sm:grid-cols-3">
-        {["Upload files", "Configure mapping", "Compare results"].map((label, index) => (
-          <li
-            key={label}
-            className={`rounded-lg border px-3 py-2 text-sm ${index === (step === "upload" ? 0 : 1) ? "border-primary bg-accent text-accent-foreground" : "border-border bg-card"}`}
-          >
-            {index + 1}. {label}
-          </li>
-        ))}
+        {["Upload files", "Configure mapping", "Compare results"].map((label, index) => {
+          const activeIndex = busyPhase === "compare" ? 2 : step === "upload" ? 0 : 1;
+          return (
+            <li
+              key={label}
+              className={`rounded-lg border px-3 py-2 text-sm ${index === activeIndex ? "border-primary bg-accent text-accent-foreground" : "border-border bg-card"}`}
+            >
+              {index + 1}. {label}
+            </li>
+          );
+        })}
       </ol>
+      {busyPhase === "prepare" ? (
+        <ProcessStatus
+          className="mb-6"
+          title="Preparing your comparison"
+          description="Uploading files, parsing worksheets, and building column suggestions."
+          steps={PREPARE_STEPS}
+          currentStepId={processStepId}
+          progress={progress}
+        />
+      ) : null}
+      {busyPhase === "compare" ? (
+        <ProcessStatus
+          className="mb-6"
+          title="Running comparison"
+          description="Reconciling records and opening the results page when everything is saved."
+          steps={COMPARE_STEPS}
+          currentStepId={processStepId}
+          progress={progress}
+        />
+      ) : null}
       {step === "upload" ? (
-        <div className="space-y-4">
+        <div className={`space-y-4 ${busy ? "pointer-events-none opacity-60" : ""}`}>
           <FormField label="Comparison name" htmlFor="comparison-name">
-            <Input id="comparison-name" value={name} onChange={(event) => setName(event.target.value)} />
+            <Input id="comparison-name" value={name} onChange={(event) => setName(event.target.value)} disabled={busy} />
           </FormField>
           <div className="grid gap-4 lg:grid-cols-2">
             <FileDropzone label="Legacy file" description="Required. Excel or CSV." file={legacyFile} onFile={setLegacyFile} onClear={() => setLegacyFile(null)} />
             <FileDropzone label="Target file" description="Required. Excel or CSV." file={targetFile} onFile={setTargetFile} onClear={() => setTargetFile(null)} />
           </div>
           <FileDropzone label="Mapping file" description="Optional source-to-target mapping." file={mappingFile} onFile={setMappingFile} onClear={() => setMappingFile(null)} />
-          {busy ? <Progress value={progress * 100} /> : null}
-          <Button onClick={prepare} disabled={busy}>Continue</Button>
+          <Button onClick={prepare} disabled={busy}>
+            {busyPhase === "prepare" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            {busyPhase === "prepare" ? "Preparing…" : "Continue"}
+          </Button>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className={`space-y-6 ${busy ? "pointer-events-none opacity-60" : ""}`}>
           {warning ? <p className="rounded-lg bg-warning/10 px-3 py-2 text-sm text-warning">{warning}</p> : null}
           <div className="grid gap-4 md:grid-cols-2">
             <SheetPanel title="Legacy" side={legacy} onSheet={(sheetName) => legacy && setLegacy({ ...legacy, sheetName })} />
@@ -360,8 +435,14 @@ export function ComparisonWizard() {
               {issues.map((issue) => <li key={issue}>{issue}</li>)}
             </ul>
           ) : null}
-          {busy ? <Progress value={progress * 100} /> : null}
-          <Button onClick={compare} disabled={busy}>Compare records</Button>
+          <Button onClick={compare} disabled={busy}>
+            {busyPhase === "compare" ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+            {busyPhase === "compare"
+              ? processStepId === "open"
+                ? "Opening results…"
+                : "Comparing…"
+              : "Compare records"}
+          </Button>
         </div>
       )}
     </div>

@@ -117,7 +117,7 @@ export function ComparisonDetail({
             <DataTable
               columns={columns}
               data={query.data?.rows ?? []}
-              isLoading={query.isLoading}
+              isLoading={query.isLoading || query.isFetching}
               error={query.error instanceof Error ? query.error.message : null}
               manualPagination
               pageIndex={page}
@@ -138,11 +138,20 @@ export function ComparisonDetail({
 function ValuePreview({ row, detailed = false }: { row: ComparisonResultRow; detailed?: boolean }) {
   const legacy = record(row.legacy_values);
   const target = record(row.target_values);
-  const keys = [...new Set([...Object.keys(legacy), ...Object.keys(target)])];
+  const allKeys = [...new Set([...Object.keys(legacy), ...Object.keys(target)])];
+  const mismatchSet = new Set(row.mismatched_columns);
+  // Collapsed rows must surface the fields that actually differ. Matching
+  // columns like FIRST_NAME used to fill the preview and hide the real gaps.
+  const keys = detailed
+    ? allKeys
+    : [
+        ...row.mismatched_columns.filter((key) => allKeys.includes(key)),
+        ...allKeys.filter((key) => !mismatchSet.has(key)),
+      ].slice(0, Math.max(3, row.mismatched_columns.length));
   return (
     <div className={detailed ? "grid gap-2 md:grid-cols-2" : "max-w-xl space-y-1"}>
-      {keys.slice(0, detailed ? keys.length : 3).map((key) => {
-        const mismatch = row.mismatched_columns.includes(key);
+      {keys.map((key) => {
+        const mismatch = mismatchSet.has(key);
         return (
           <div key={key} className={mismatch ? "rounded bg-destructive/10 px-2 py-1 text-destructive" : ""}>
             <span className="text-muted-foreground">{key}: </span>
