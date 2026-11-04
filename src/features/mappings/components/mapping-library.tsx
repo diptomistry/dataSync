@@ -1,30 +1,20 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createColumnHelper } from "@tanstack/react-table";
-import { toast } from "sonner";
 import { ConfirmDialog } from "@/components/common/confirm-dialog";
 import { DataTable, appTableFeatures } from "@/components/common/data-table";
-import { FormField } from "@/components/common/forms";
 import { PageHeader } from "@/components/common/feedback";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { requestJson } from "@/lib/client/http";
 import { createClient } from "@/lib/supabase/client";
-import { defaultNormalization } from "@/types/domain";
 import type { MappingConfigRow } from "@/types/database";
 
 const helper = createColumnHelper<typeof appTableFeatures, MappingConfigRow>();
 
 export function MappingLibrary({ isAdmin, userId }: { isAdmin: boolean; userId: string }) {
   const queryClient = useQueryClient();
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [shared, setShared] = useState(false);
   const query = useQuery({
     queryKey: ["mappings"],
     queryFn: async () => {
@@ -34,28 +24,6 @@ export function MappingLibrary({ isAdmin, userId }: { isAdmin: boolean; userId: 
       return data;
     },
   });
-
-  async function createMapping() {
-    try {
-      await requestJson("/api/mappings", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          isShared: shared,
-          sourceHeaders: [],
-          targetHeaders: [],
-          mappings: [],
-          primaryKeyConfig: { sourceColumns: [], duplicateStrategy: "block" },
-          normalizationConfig: defaultNormalization,
-        }),
-      });
-      setOpen(false);
-      setName("");
-      await queryClient.invalidateQueries({ queryKey: ["mappings"] });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : "Could not create mapping.");
-    }
-  }
 
   async function duplicate(mapping: MappingConfigRow) {
     await requestJson("/api/mappings", {
@@ -117,21 +85,16 @@ export function MappingLibrary({ isAdmin, userId }: { isAdmin: boolean; userId: 
       <PageHeader
         title="Mapping library"
         description="Save mappings from a comparison, then reuse them on New Comparison with Use a saved mapping. Personal mappings belong to you. Shared mappings are available to every active user."
-        actions={<Button onClick={() => setOpen(true)}>New mapping</Button>}
       />
-      <DataTable columns={columns} data={query.data ?? []} isLoading={query.isLoading} error={query.error instanceof Error ? query.error.message : null} searchPlaceholder="Search mappings" emptyTitle="No mappings saved" emptyDescription="Confirm columns in a comparison and click Save mapping. That mapping will appear here and in the New Comparison dropdown." />
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <DialogHeader><DialogTitle>New mapping</DialogTitle></DialogHeader>
-          <div className="space-y-4">
-            <FormField label="Name" htmlFor="mapping-name"><Input id="mapping-name" value={name} onChange={(event) => setName(event.target.value)} /></FormField>
-            {isAdmin ? (
-              <label className="flex items-center justify-between text-sm">Share with the organization <Switch checked={shared} onCheckedChange={setShared} /></label>
-            ) : null}
-            <Button onClick={createMapping}>Create</Button>
-          </div>
-        </DialogContent>
-      </Dialog>
+      <DataTable
+        columns={columns}
+        data={query.data ?? []}
+        isLoading={query.isLoading}
+        error={query.error instanceof Error ? query.error.message : null}
+        searchPlaceholder="Search mappings"
+        emptyTitle="No mappings saved"
+        emptyDescription="Confirm columns in a comparison and click Save mapping. That mapping will appear here and in the New Comparison dropdown."
+      />
     </div>
   );
 }
