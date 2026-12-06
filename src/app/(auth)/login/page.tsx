@@ -1,15 +1,37 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { isSupabaseConfigured } from "@/config/public-env";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
+const CALLBACK_ERRORS: Record<string, string> = {
+  missing_code: "Sign-in was cancelled or the link was incomplete. Please try again.",
+  auth: "Google sign-in could not be completed. Please try again.",
+  server_config: "The server is missing its Supabase configuration (service role key). Contact an administrator.",
+  profile_missing: "Your account profile could not be created. The database setup may be incomplete.",
+  server: "Something went wrong while signing you in. Please try again.",
+};
+
 export default function LoginPage() {
+  return (
+    <Suspense>
+      <LoginForm />
+    </Suspense>
+  );
+}
+
+function LoginForm() {
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const configured = isSupabaseConfigured();
+  const errorCode = useSearchParams().get("error");
+  const callbackError = errorCode
+    ? (CALLBACK_ERRORS[errorCode] ?? "Sign-in failed. Please try again.")
+    : null;
+  const shownError = error ?? callbackError;
 
   async function signIn() {
     setPending(true);
@@ -45,7 +67,7 @@ export default function LoginPage() {
               Add the Supabase URL and publishable key to the environment before signing in.
             </p>
           )}
-          {error ? <p className="text-sm text-destructive">{error}</p> : null}
+          {shownError ? <p className="text-sm text-destructive">{shownError}</p> : null}
         </CardContent>
       </Card>
     </main>

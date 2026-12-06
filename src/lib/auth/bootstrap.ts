@@ -17,7 +17,28 @@ export async function authorizeSignedInUser(user: {
     await new Promise((resolve) => setTimeout(resolve, 250));
     profile = await loadProfile(admin, user.id);
   }
-  if (!profile) throw new Error("Profile was not created for this account.");
+  if (!profile) {
+    // The auth trigger only fires on user creation, so users created before the
+    // schema was applied have no profile. Create it here (inactive by default).
+    const { data: created, error } = await admin
+      .from("profiles")
+      .upsert(
+        {
+          id: user.id,
+          email,
+          full_name: stringMeta(user.user_metadata, "full_name") || stringMeta(user.user_metadata, "name"),
+          avatar_url: stringMeta(user.user_metadata, "avatar_url"),
+          status: "inactive",
+        },
+        { onConflict: "id" },
+      )
+      .select("*")
+      .single();
+    if (error || !created) {
+      throw new Error(`Profile was not created for this account: ${error?.message ?? "no row returned"}`);
+    }
+    profile = created;
+  }
 
   const fullName =
     profile.full_name ||
@@ -101,7 +122,8 @@ async function loadProfile(
   admin: ReturnType<typeof createAdminClient>,
   userId: string,
 ) {
-  const { data } = await admin.from("profiles").select("*").eq("id", userId).maybeSingle();
+  const { data, error } = await admin.from("profiles").select("*").eq("id", userId).maybeSingle();
+  if (error) throw new Error(`Could not load profile: ${error.message}`);
   return data;
 }
 
