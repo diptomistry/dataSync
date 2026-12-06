@@ -46,6 +46,36 @@ export async function authorizeSignedInUser(user: {
     stringMeta(user.user_metadata, "name");
   const avatar = profile.avatar_url || stringMeta(user.user_metadata, "avatar_url");
 
+  // Emails listed in INITIAL_ADMIN_EMAILS are always active admins.
+  if (initialAdminEmails().includes(email)) {
+    const wasAdmin = profile.status === "active" && profile.role === "admin";
+    const { error } = await admin
+      .from("profiles")
+      .update({
+        role: "admin",
+        status: "active",
+        last_login_at: now,
+        full_name: fullName,
+        avatar_url: avatar,
+        email,
+      })
+      .eq("id", user.id);
+    if (error) throw new Error(`Could not activate initial admin: ${error.message}`);
+    if (!wasAdmin) {
+      await admin
+        .from("auth_grants")
+        .upsert({ email, grant_type: "initial_admin" }, { onConflict: "email", ignoreDuplicates: true });
+      await writeAuditLog({
+        actorId: user.id,
+        action: "user.initial_admin_bootstrap",
+        entityType: "profile",
+        entityId: user.id,
+        metadata: { email },
+      });
+    }
+    return { status: "active" as const, role: "admin" as const };
+  }
+
   if (profile.status === "active") {
     await admin
       .from("profiles")
@@ -83,36 +113,6 @@ export async function authorizeSignedInUser(user: {
       metadata: { email, role: invitation.role },
     });
     return { status: "active" as const, role: invitation.role };
-  }
-
-  if (initialAdminEmails().includes(email)) {
-    const { data: grant } = await admin
-      .from("auth_grants")
-      .select("email")
-      .eq("email", email)
-      .maybeSingle();
-    if (!grant) {
-      await admin
-        .from("profiles")
-        .update({
-          role: "admin",
-          status: "active",
-          last_login_at: now,
-          full_name: fullName,
-          avatar_url: avatar,
-          email,
-        })
-        .eq("id", user.id);
-      await admin.from("auth_grants").insert({ email, grant_type: "initial_admin" });
-      await writeAuditLog({
-        actorId: user.id,
-        action: "user.initial_admin_bootstrap",
-        entityType: "profile",
-        entityId: user.id,
-        metadata: { email },
-      });
-      return { status: "active" as const, role: "admin" as const };
-    }
   }
 
   return { status: "inactive" as const, role: profile.role };
